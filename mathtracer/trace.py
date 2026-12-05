@@ -11,12 +11,13 @@
 
 Every curve is one Desmos equation with a domain restriction, so the output pastes straight into Desmos.
 Origin: MathTrace's `contour.reference` (halo-mathtrace `15c9c920`), kept here whole on the user's instruction.
+Budgeted drawings (at most k equations) live in `search.py`, scored by `score.py`; this module never caps.
 """
 
 import cv2
 import numpy as np
 
-from desmos_tracer.lang import CURVE_POINTS, Canvas, Program
+from mathtracer.lang import CURVE_POINTS, Canvas, Program
 
 LONG_SIDE = 384  # px of the image's longer side, and of the graph
 TOL = 1.2  # max px a fitted curve may stray from its traced path
@@ -88,8 +89,9 @@ def _dilate(mask: np.ndarray, radius: int) -> np.ndarray:
     return cv2.dilate(mask.view(np.uint8), np.ones((2 * radius + 1,) * 2, np.uint8)).astype(bool)
 
 
-def lines(bgr: np.ndarray, long_side: int = LONG_SIDE) -> np.ndarray:
-    """1 px mask of every line worth drawing, at `long_side` px on the longer side."""
+def layers(bgr: np.ndarray, long_side: int = LONG_SIDE, edges: bool = True) -> tuple[np.ndarray, ...]:
+    """(dark, outline, detail) masks at `long_side` px on the longer side: dark areas, the 1 px outline on their light
+    side, and 1 px detail lines. `edges` adds supported Canny edges to detail, inside dark areas too."""
     h, w = bgr.shape[:2]
     scale = long_side / max(h, w)
     size = (round(w * scale), round(h * scale))
@@ -106,6 +108,8 @@ def lines(bgr: np.ndarray, long_side: int = LONG_SIDE) -> np.ndarray:
     keep[0] = False  # the background
     detail &= keep[feature]
     outline = thin(outline)
+    if not edges:
+        return dark, outline, detail
 
     # Edges the stencil misses, inside dark areas too: fine Canny paths, kept when long or backed by coarse edges.
     lum = cv2.cvtColor(cv2.resize(bgr, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)[:, :, 0]
@@ -116,7 +120,7 @@ def lines(bgr: np.ndarray, long_side: int = LONG_SIDE) -> np.ndarray:
         r = fine.shape[0] - 1 - y
         if len(path) >= EDGE_LONG or (len(path) >= EDGE_SHORT and supported[r, x].mean() >= EDGE_SUPPORT):
             detail[r, x] = True
-    return outline | detail
+    return dark, outline, detail
 
 
 def fit(path: np.ndarray, tol: float = TOL) -> list[str]:
@@ -137,7 +141,8 @@ def fit(path: np.ndarray, tol: float = TOL) -> list[str]:
 
 def trace(bgr: np.ndarray, long_side: int = LONG_SIDE, tol: float = TOL) -> Program:
     """Every traced line of the image (bars already cropped) as curves, duplicates dropped."""
-    mask = lines(bgr, long_side)
+    _, outline, detail = layers(bgr, long_side)
+    mask = outline | detail
     canvas = Canvas(mask.shape[1], mask.shape[0])
     curves = dict.fromkeys(line for path in walk(mask) for line in fit(path, tol))
     return Program.parse("\n".join(curves), canvas)

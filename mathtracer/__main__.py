@@ -1,7 +1,8 @@
-"""desmos-tracer IMAGE [--out DIR] [--long-side PX] [--tol PX]
+"""mathtracer IMAGE [--out DIR] [--long-side PX] [--tol PX] [--budget K [--method budget|greedy]]
 
 Writes DIR/equations.txt (one Desmos LaTeX equation per line), DIR/graph.html (the live Desmos graph; open it in a
-browser) and DIR/preview.png (the image beside the local render).
+browser) and DIR/preview.png (the image beside the local render). Without --budget the trace is uncapped; with it the
+drawing keeps at most K equations, chosen by the frontier `budget` search or the hatching `greedy` search.
 """
 
 import argparse
@@ -12,8 +13,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from desmos_tracer.lang import desmos
-from desmos_tracer.trace import LONG_SIDE, TOL, crop_bars, trace
+from mathtracer import search
+from mathtracer.lang import desmos
+from mathtracer.score import fidelity, score, target
+from mathtracer.trace import LONG_SIDE, TOL, crop_bars, trace
 
 DESMOS_DEMO_KEY = "dcb31709b452b1cf9dc26972add0fda6"  # Desmos's documented public demo key
 HTML = """<!doctype html><meta charset="utf-8"><title>{title}</title>
@@ -35,6 +38,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, help="output folder (default: out/<image name>)")
     ap.add_argument("--long-side", type=int, default=LONG_SIDE, help="graph size in px of the longer side")
     ap.add_argument("--tol", type=float, default=TOL, help="max px a curve may stray from the traced line")
+    ap.add_argument("--budget", type=int, help="keep at most this many equations")
+    ap.add_argument("--method", choices=("budget", "greedy"), default="budget", help="search used with --budget")
     a = ap.parse_args()
     bgr = cv2.imread(str(a.image))
     if bgr is None:
@@ -44,7 +49,13 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     start = time.perf_counter()
-    program = trace(bgr, a.long_side, a.tol)
+    if a.budget is None:
+        program, note = trace(bgr, a.long_side, a.tol), "uncapped"
+    else:
+        t = target(bgr, a.long_side, edges=a.method == "budget")
+        program = getattr(search, a.method)(t, a.budget)
+        f = fidelity(program.text(), t, a.budget).fidelity
+        note = f"{a.method} k={a.budget}, score {score(program.inks(), t)[0]:.3f}, fidelity {f:.3f}"
     latex = [desmos(line) for line in program.text().splitlines()]
     w, h = program.canvas.width, program.canvas.height
     (out / "equations.txt").write_text("\n".join(latex) + "\n")
@@ -53,7 +64,7 @@ def main() -> None:
     )
     drawn = cv2.cvtColor(np.where(program.render(), 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
     cv2.imwrite(str(out / "preview.png"), np.hstack([cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA), drawn]))
-    print(f"{len(latex)} equations for {w}x{h} in {time.perf_counter() - start:.1f} s -> {out}/")  # noqa: T201
+    print(f"{len(latex)} equations ({note}) for {w}x{h} in {time.perf_counter() - start:.1f} s -> {out}/")  # noqa: T201
 
 
 if __name__ == "__main__":

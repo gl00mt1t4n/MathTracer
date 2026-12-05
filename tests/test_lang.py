@@ -3,7 +3,7 @@ import re
 import numpy as np
 import pytest
 
-from desmos_tracer.lang import Canvas, Program, desmos
+from mathtracer.lang import Canvas, Program, desmos
 
 CANVAS = Canvas(384, 218)
 LINES = [

@@ -1,8 +1,8 @@
 import cv2
 import numpy as np
 
-from desmos_tracer.lang import Canvas, Program
-from desmos_tracer.trace import TOL, fit, trace
+from mathtracer.lang import Canvas, Program
+from mathtracer.trace import TOL, fit, trace
 
 
 def drawing() -> np.ndarray:
