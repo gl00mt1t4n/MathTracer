@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from mathtracer import search
+from mathtracer.fills import expressions, quantize
 from mathtracer.lang import desmos
 from mathtracer.score import fidelity, score, target
 from mathtracer.trace import LONG_SIDE, TOL, crop_bars, trace
@@ -27,7 +28,7 @@ HTML = """<!doctype html><meta charset="utf-8"><title>{title}</title>
 const calc = Desmos.GraphingCalculator(document.getElementById("calc"),
   {{expressionsCollapsed: true, showGrid: false, showXAxis: false, showYAxis: false}});
 calc.setMathBounds({{left: 0, right: {w}, bottom: 0, top: {h}}});
-calc.setExpressions({latex}.map((latex, i) => ({{id: "e" + i, latex, color: "#000000", lineWidth: 1.5}})));
+calc.setExpressions({expressions});
 </script>
 """
 
@@ -38,7 +39,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path, help="output folder (default: out/<image name>)")
     ap.add_argument("--long-side", type=int, default=LONG_SIDE, help="graph size in px of the longer side")
     ap.add_argument("--tol", type=float, default=TOL, help="max px a curve may stray from the traced line")
-    ap.add_argument("--budget", type=int, help="keep at most this many equations")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--budget", type=int, help="keep at most this many equations")
+    mode.add_argument("--color", action="store_true", help="fill color regions behind the uncapped trace")
     ap.add_argument("--method", choices=("budget", "greedy"), default="budget", help="search used with --budget")
     a = ap.parse_args()
     bgr = cv2.imread(str(a.image))
@@ -58,12 +61,27 @@ def main() -> None:
         note = f"{a.method} k={a.budget}, score {score(program.inks(), t)[0]:.3f}, fidelity {f:.3f}"
     latex = [desmos(line) for line in program.text().splitlines()]
     w, h = program.canvas.width, program.canvas.height
+    source = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA)
+    ink = program.render()
+    if a.color:
+        labels, palette = quantize(source)
+        fills = expressions(labels, palette)
+        strokes = [{"latex": line, "color": "#000000", "lineWidth": 1.5} for line in latex]
+        graph = json.dumps([dict(e, id=f"e{i}") for i, e in enumerate(fills + strokes)])
+        latex = [str(e["latex"]) for e in fills] + latex
+        drawn = palette[labels]
+        drawn[ink] = 0
+        note = "color"
+    else:
+        graph = (
+            json.dumps(latex) + '.map((latex, i) => ({id: "e" + i, latex, color: "#000000", lineWidth: 1.5}))'
+        )
+        drawn = cv2.cvtColor(np.where(ink, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
     (out / "equations.txt").write_text("\n".join(latex) + "\n")
     (out / "graph.html").write_text(
-        HTML.format(title=a.image.name, key=DESMOS_DEMO_KEY, w=w, h=h, latex=json.dumps(latex))
+        HTML.format(title=a.image.name, key=DESMOS_DEMO_KEY, w=w, h=h, expressions=graph)
     )
-    drawn = cv2.cvtColor(np.where(program.render(), 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
-    cv2.imwrite(str(out / "preview.png"), np.hstack([cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA), drawn]))
+    cv2.imwrite(str(out / "preview.png"), np.hstack([source, drawn]))
     print(f"{len(latex)} equations ({note}) for {w}x{h} in {time.perf_counter() - start:.1f} s -> {out}/")  # noqa: T201
 
 
